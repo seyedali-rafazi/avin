@@ -60,7 +60,7 @@ export default function HomeScreen() {
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
   const [dateOrder, setDateOrder] = useState<'desc' | 'asc'>('desc');
 
-  const recentPlayedPreview = recentlyPlayed.slice(0, 10);
+  const recentPlayedPreview = useMemo(() => recentlyPlayed.slice(0, 10), [recentlyPlayed]);
   const allSongsByDate = useMemo(
     () =>
       [...songs].sort((a, b) =>

@@ -1,12 +1,12 @@
 import {
-  createAudioPlaylist,
+  createAudioPlayer,
   setAudioModeAsync,
-  type AudioPlaylist,
-  type AudioPlaylistLoopMode,
-  type AudioPlaylistStatus,
-  type AudioSource,
+  type AudioMetadata,
+  type AudioPlayer,
+  type AudioStatus,
 } from 'expo-audio';
-import { AppState, Platform, type AppStateStatus } from 'react-native';
+import { File, FileMode } from 'expo-file-system';
+import { AppState, Platform } from 'react-native';
 import type { RepeatMode, Song } from '@/types/music';
 
 export interface PlaybackStatusSnapshot {
@@ -29,95 +29,157 @@ export interface AudioEngineCallbacks {
 }
 
 /**
- * Compact sliding native queue window.
- *
- * We keep a single persistent native AudioPlaylist alive across track and queue switches so
- * ExoPlayer, MediaSession, and AudioControlsService are never torn down and recreated when
- * picking another song. Initial load passes ONLY the selected track so playback starts in ~15ms,
- * and the surrounding window (`WINDOW_BEHIND` + `WINDOW_AHEAD`) is filled shortly after.
+ * Android's AudioControlsService decodes `artworkUrl` via `BitmapFactory.decodeStream` with no
+ * downscaling and posts it directly over Binder (`notificationManager.notify`, 1 MB hard limit).
+ * Even a small compressed JPEG (e.g. 40 KB at 1600x1600) decompresses to >10 MB ARGB_8888 and
+ * crashes Android with `TransactionTooLargeException`. Only pass artwork whose decoded pixel
+ * dimensions fit safely under 320x320 (~400 KB uncompressed).
  */
-const WINDOW_BEHIND = 5;
-const WINDOW_AHEAD = 15;
-const WINDOW_AHEAD_SLACK = 6;
-const FULL_LOAD_LIMIT = WINDOW_BEHIND + WINDOW_AHEAD + 1;
-const WINDOW_FILL_DELAY_MS = 250;
-const INDEX_SYNC_GUARD_MS = 700;
-const REBUILD_SETTLE_DELAY_MS = 40;
+const ANDROID_MAX_NOTIFICATION_ARTWORK_PIXELS = 320 * 320;
+const ANDROID_MAX_NOTIFICATION_ARTWORK_BYTES = 256 * 1024;
 
-function toPlaylistLoopMode(mode: RepeatMode): AudioPlaylistLoopMode {
-  if (mode === 'one') return 'single';
-  if (mode === 'all') return 'all';
-  return 'none';
+const artworkSafetyCache = new Map<string, boolean>();
+
+function isValidArtworkUrlString(uri?: string | null): uri is string {
+  if (!uri || typeof uri !== 'string') return false;
+  if (/\s/.test(uri)) return false;
+  return uri.startsWith('file://') || uri.startsWith('https://') || uri.startsWith('http://');
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function parseImageDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 24) return null;
+
+  // PNG: signature 89 50 4E 47, IHDR width@16, height@20 (big-endian uint32)
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const width =
+      ((bytes[16]! << 24) | (bytes[17]! << 16) | (bytes[18]! << 8) | bytes[19]!) >>> 0;
+    const height =
+      ((bytes[20]! << 24) | (bytes[21]! << 16) | (bytes[22]! << 8) | bytes[23]!) >>> 0;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // JPEG: SOI FF D8, scan for SOF0..SOF3 (FF C0..C3)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset]!;
+      offset += 1;
+
+      if (marker === 0xd8 || marker === 0x01) continue;
+      if (marker === 0xd9 || marker === 0xda) break;
+
+      if (offset + 2 > bytes.length) break;
+      const segLen = (bytes[offset]! << 8) | bytes[offset + 1]!;
+      if (segLen < 2 || offset + segLen > bytes.length) break;
+
+      if (marker >= 0xc0 && marker <= 0xc3 && segLen >= 7) {
+        const height = (bytes[offset + 3]! << 8) | bytes[offset + 4]!;
+        const width = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += segLen;
+    }
+  }
+
+  return null;
+}
+
+async function checkAndroidArtworkSafe(uri: string): Promise<boolean> {
+  const cached = artworkSafetyCache.get(uri);
+  if (cached !== undefined) return cached;
+
+  if (!uri.startsWith('file://')) {
+    artworkSafetyCache.set(uri, false);
+    return false;
+  }
+
+  let handle: ReturnType<File['open']> | null = null;
+  try {
+    const file = new File(uri);
+    if (!file.exists) {
+      artworkSafetyCache.set(uri, false);
+      return false;
+    }
+    handle = file.open(FileMode.ReadOnly);
+    const size = handle.size ?? 0;
+    if (size <= 24 || size > ANDROID_MAX_NOTIFICATION_ARTWORK_BYTES) {
+      artworkSafetyCache.set(uri, false);
+      return false;
+    }
+    const header = await handle.readBytes(Math.min(size, 32 * 1024));
+    const dims = parseImageDimensions(header);
+    const safe =
+      dims !== null && dims.width * dims.height <= ANDROID_MAX_NOTIFICATION_ARTWORK_PIXELS;
+    artworkSafetyCache.set(uri, safe);
+    return safe;
+  } catch {
+    artworkSafetyCache.set(uri, false);
+    return false;
+  } finally {
+    try {
+      handle?.close();
+    } catch {
+      // Ignore handle close error
+    }
+  }
+}
+
+function buildLockScreenMetadata(song: Song, includeArtwork: boolean): AudioMetadata {
+  const artworkUrl =
+    includeArtwork && isValidArtworkUrlString(song.artworkUri) ? song.artworkUri : undefined;
+  return {
+    title: song.title || 'بدون عنوان',
+    artist: song.artist || undefined,
+    albumTitle: song.album || undefined,
+    ...(artworkUrl ? { artworkUrl } : {}),
+  };
 }
 
 /**
- * Singleton AudioEngine backed by expo-audio's native AudioPlaylist (ExoPlayer Media3 queue):
- * - Single persistent AudioPlaylist reused in-place across track & queue switches (zero teardown crashes)
- * - Instant O(1) first-track startup + deferred sliding window for zero UI lag
- * - Clean MediaSession & Foreground Service recovery after notification pause + swipe-dismiss
- * - Native Android MediaSession with Next / Previous / Play / Pause (Lock screen & Bluetooth)
- * - Background-safe Crossfade, Sleep Timer fade multiplier, and EQ headroom gain
+ * Rock-solid singleton AudioEngine backed by ONE persistent `expo-audio` `AudioPlayer`:
+ * - Creates a single ExoPlayer/AVPlayer instance once and reuses it across all track & queue
+ *   switches via atomic `player.replace(source)` — zero native player teardown/recreation races.
+ * - Activates Lock Screen / MediaSession controls at most once and updates metadata in-place so
+ *   Android's `AudioControlsService` never hits duplicate MediaSession ID crashes.
+ * - Protects Android notification Binder IPC from oversized embedded cover art bitmaps.
+ * - Serializes rapid track taps via `loadToken` so quick Song #1 -> Song #2 -> Song #3 switches
+ *   are instantaneous and deterministic.
  */
 class AudioEngine {
-  private playlist: AudioPlaylist | null = null;
+  private player: AudioPlayer | null = null;
   private lockScreenActive = false;
-  private queueSongs: Song[] = [];
-  /** Index into `queueSongs` of the active track. */
-  private currentIndex = -1;
-  /** `nativeMap[nativeIndex]` = index into `queueSongs`. */
-  private nativeMap: number[] = [];
   private isModeConfigured = false;
   private modeConfigPromise: Promise<void> | null = null;
   private callbacks: AudioEngineCallbacks | null = null;
   private statusSub: { remove: () => void } | null = null;
-  private trackChangedSub: { remove: () => void } | null = null;
+
+  private queueSongs: Song[] = [];
+  private currentIndex = -1;
+  private activeSong: Song | null = null;
+  private lastPosition = 0;
+
   private playbackRate = 1.0;
   private volume = 1.0;
   private fadeMultiplier = 1.0;
   private eqGainMultiplier = 1.0;
-  private loopMode: AudioPlaylistLoopMode = 'none';
+  private repeatMode: RepeatMode = 'off';
   private crossfadeSeconds = 0;
   private isCrossfadingOut = false;
   private isCrossfadingIn = false;
+
   private finishGuard = false;
   private wasPlaying = false;
   private userPaused = false;
   private loadToken = 0;
-  private indexSyncBlockedUntil = 0;
-  private lastPosition = 0;
-  private wentBackground = false;
-  private needsSessionRebuild = false;
-  private playWatchdog: ReturnType<typeof setTimeout> | null = null;
-  private windowFillTimer: ReturnType<typeof setTimeout> | null = null;
-  private appStateSub: { remove: () => void } | null = null;
-
-  private ensureAppStateListener(): void {
-    if (this.appStateSub) return;
-    try {
-      this.appStateSub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
-        if (nextState === 'background' || nextState === 'inactive') {
-          this.wentBackground = true;
-          return;
-        }
-
-        if (nextState === 'active' && this.wentBackground) {
-          this.wentBackground = false;
-          // If playback was paused while outside the app, the user may have swiped away the live
-          // Android Media3 notification (which detaches/stops MediaSession or AudioControlsService).
-          // Rebuild cleanly on the next play/selection so audio and notification recover immediately.
-          if (!this.isActivelyPlaying()) {
-            this.needsSessionRebuild = true;
-          }
-        }
-      });
-    } catch {
-      // Ignore in environments where AppState is unavailable
-    }
-  }
+  private artworkCheckToken = 0;
 
   // ---------------------------------------------------------------------------
   // Setup & cold-start hydration
@@ -128,14 +190,14 @@ class AudioEngine {
   }
 
   warmUp(): void {
-    if (Platform.OS === 'web') return;
-    this.ensureAppStateListener();
+    // Intentionally lightweight: avoid touching Android AudioManager or ExoPlayer at cold launch.
   }
 
   hydrateQueue(songs: Song[], currentIndex: number, position = 0): void {
     if (songs.length === 0) return;
     this.queueSongs = [...songs];
     this.currentIndex = Math.max(0, Math.min(currentIndex, songs.length - 1));
+    this.activeSong = this.queueSongs[this.currentIndex] ?? null;
     this.lastPosition = Math.max(0, position);
     this.userPaused = true;
   }
@@ -162,6 +224,7 @@ class AudioEngine {
         this.modeConfigPromise = null;
       }
     })();
+
     return this.modeConfigPromise;
   }
 
@@ -169,338 +232,50 @@ class AudioEngine {
   // Internal helpers
   // ---------------------------------------------------------------------------
 
-  private clearPlayWatchdog(): void {
-    if (this.playWatchdog) {
-      clearTimeout(this.playWatchdog);
-      this.playWatchdog = null;
-    }
-  }
-
-  private clearWindowFillTimer(): void {
-    if (this.windowFillTimer) {
-      clearTimeout(this.windowFillTimer);
-      this.windowFillTimer = null;
-    }
-  }
-
-  private scheduleWindowFill(expectedToken: number): void {
-    this.clearWindowFillTimer();
-    if (this.queueSongs.length <= 1) return;
-
-    this.windowFillTimer = setTimeout(() => {
-      this.windowFillTimer = null;
-      if (expectedToken !== this.loadToken || !this.playlist) return;
-      this.rebalanceWindow();
-    }, WINDOW_FILL_DELAY_MS);
-  }
-
-  private isActivelyPlaying(): boolean {
-    if (!this.playlist) return false;
-    try {
-      return Boolean(this.playlist.playing);
-    } catch {
-      return false;
-    }
-  }
-
   private getEffectiveVolume(): number {
     return Math.min(1.0, Math.max(0.0, this.volume * this.fadeMultiplier * this.eqGainMultiplier));
   }
 
   private applyVolume(multiplier = 1.0): void {
-    if (this.playlist) {
-      try {
-        this.playlist.volume = Math.min(1.0, Math.max(0.0, this.getEffectiveVolume() * multiplier));
-      } catch {
-        // Ignore volume errors on disposed playlist
-      }
-    }
-  }
-
-  private get isWindowed(): boolean {
-    return this.queueSongs.length > FULL_LOAD_LIMIT;
-  }
-
-  private toSource(queueIndex: number): AudioSource {
-    const song = this.queueSongs[queueIndex]!;
-    return { uri: song.fileUri, name: song.title };
-  }
-
-  private successor(index: number): number | null {
-    const len = this.queueSongs.length;
-    if (index + 1 < len) return index + 1;
-    return this.loopMode === 'all' && len > 1 ? 0 : null;
-  }
-
-  private predecessor(index: number): number | null {
-    const len = this.queueSongs.length;
-    if (index - 1 >= 0) return index - 1;
-    return this.loopMode === 'all' && len > 1 ? len - 1 : null;
-  }
-
-  private nativeToQueueIndex(nativeIndex: number): number {
-    return nativeIndex >= 0 && nativeIndex < this.nativeMap.length
-      ? this.nativeMap[nativeIndex]!
-      : -1;
-  }
-
-  private guardIndexSync(): void {
-    this.indexSyncBlockedUntil = Date.now() + INDEX_SYNC_GUARD_MS;
-  }
-
-  private isIndexSyncBlocked(): boolean {
-    return Date.now() < this.indexSyncBlockedUntil;
-  }
-
-  private isPlaylistHealthy(): boolean {
-    if (!this.playlist || this.needsSessionRebuild) return false;
+    if (!this.player) return;
     try {
-      return Boolean(this.playlist.isLoaded || this.playlist.isBuffering);
+      this.player.volume = Math.min(1.0, Math.max(0.0, this.getEffectiveVolume() * multiplier));
     } catch {
-      return false;
+      // Ignore volume errors if player is unavailable
     }
   }
 
-  private detachListeners(): void {
-    this.statusSub?.remove();
-    this.statusSub = null;
-    this.trackChangedSub?.remove();
-    this.trackChangedSub = null;
-  }
+  private ensurePlayer(): AudioPlayer {
+    if (this.player) return this.player;
 
-  /**
-   * Cleans up the current native playlist.
-   *
-   * IMPORTANT: Never call `old.release()` synchronously here — expo-audio's `AudioControlsService`
-   * and `Playable.setVolume()` enqueue coroutines on `appContext.mainQueue` that reference
-   * `old.player`. Calling `old.release()` triggers `ExoPlayer.release()` + `unbindService()` on a
-   * separate `GlobalScope` launch, racing with those coroutines and crashing Android. Letting GC
-   * finalize the destroyed SharedObject after `pause/clear/clearLockScreenControls/destroy` is safe.
-   */
-  private destroyPlaylist(): boolean {
-    this.clearWindowFillTimer();
-    this.detachListeners();
-    this.lockScreenActive = false;
-    this.nativeMap = [];
-
-    if (!this.playlist) return false;
-
-    const old = this.playlist;
-    this.playlist = null;
-    try {
-      old.pause();
-      old.clear();
-      old.clearLockScreenControls();
-      old.destroy();
-    } catch {
-      // Ignore cleanup errors
-    }
-    return true;
-  }
-
-  private isSameQueue(songs: Song[]): boolean {
-    if (songs.length !== this.queueSongs.length) return false;
-    for (let i = 0; i < songs.length; i++) {
-      if (songs[i]!.id !== this.queueSongs[i]!.id) return false;
-    }
-    return true;
-  }
-
-  private ensureLockScreenActive(playlist: AudioPlaylist, song: Song): void {
-    if (this.lockScreenActive) {
-      this.updateMetadata(song);
-      return;
-    }
-    try {
-      playlist.setActiveForLockScreen(
-        true,
-        {
-          title: song.title,
-          artist: song.artist,
-          albumTitle: song.album,
-          artworkUrl: song.artworkUri ?? undefined,
-        },
-        {
-          showSeekBackward: true,
-          showSeekForward: true,
-          showNextTrack: true,
-          showPreviousTrack: true,
-        }
-      );
-      this.lockScreenActive = true;
-    } catch {
-      // Lock screen controls are not supported on web
-    }
-  }
-
-  /**
-   * Swaps the playing track in-place on the already-alive `AudioPlaylist` without tearing down
-   * ExoPlayer, MediaSession, or AudioControlsService.
-   */
-  private swapActiveTrackInPlace(
-    playlist: AudioPlaylist,
-    targetQueueIndex: number
-  ): boolean {
-    try {
-      const prevCount = playlist.trackCount;
-      playlist.add(this.toSource(targetQueueIndex));
-      const afterAddCount = playlist.trackCount;
-      if (afterAddCount <= prevCount) {
-        return false;
-      }
-
-      playlist.skipTo(prevCount);
-
-      for (let i = 0; i < prevCount; i++) {
-        playlist.remove(0);
-      }
-
-      this.nativeMap = [targetQueueIndex];
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Sliding window maintenance
-  // ---------------------------------------------------------------------------
-
-  private rebalanceWindow(): void {
-    const playlist = this.playlist;
-    if (!playlist || this.queueSongs.length === 0) return;
-
-    let n = this.nativeMap.indexOf(this.currentIndex);
-    if (n < 0) return;
-
-    // Abort rebalance if native trackCount drifted out of sync with nativeMap
-    try {
-      if (playlist.trackCount !== this.nativeMap.length) {
-        return;
-      }
-    } catch {
-      return;
-    }
-
-    const windowed = this.isWindowed;
-    const aheadLimit = windowed ? WINDOW_AHEAD : Number.MAX_SAFE_INTEGER;
-    const behindLimit = windowed ? WINDOW_BEHIND : Number.MAX_SAFE_INTEGER;
-    let shifted = false;
-
-    try {
-      // 1. Drop upcoming items that no longer match queue order
-      for (let p = n + 1; p < this.nativeMap.length; p++) {
-        if (this.nativeMap[p] !== this.successor(this.nativeMap[p - 1]!)) {
-          for (let r = this.nativeMap.length - 1; r >= p; r--) {
-            playlist.remove(r);
-          }
-          this.nativeMap.length = p;
-          break;
-        }
-      }
-
-      // 2. Drop previous items that no longer precede the active track
-      for (let p = n - 1; p >= 0; p--) {
-        if (this.nativeMap[p] !== this.predecessor(this.nativeMap[p + 1]!)) {
-          for (let r = p; r >= 0; r--) {
-            playlist.remove(0);
-          }
-          this.nativeMap.splice(0, p + 1);
-          n -= p + 1;
-          shifted = true;
-          break;
-        }
-      }
-
-      const seen = new Set(this.nativeMap);
-
-      // 3. Top up upcoming tracks (verify native count so nativeMap never drifts)
-      while (this.nativeMap.length - 1 - n < aheadLimit) {
-        const next = this.successor(this.nativeMap[this.nativeMap.length - 1]!);
-        if (next === null || seen.has(next)) break;
-        const before = playlist.trackCount;
-        playlist.add(this.toSource(next));
-        if (playlist.trackCount <= before) break;
-        this.nativeMap.push(next);
-        seen.add(next);
-      }
-
-      // 4. Trim excess upcoming tracks
-      if (windowed) {
-        while (this.nativeMap.length - 1 - n > aheadLimit + WINDOW_AHEAD_SLACK) {
-          playlist.remove(this.nativeMap.length - 1);
-          seen.delete(this.nativeMap.pop()!);
-        }
-      }
-
-      // 5. Trim old tracks behind the active track
-      while (n > behindLimit) {
-        playlist.remove(0);
-        seen.delete(this.nativeMap.shift()!);
-        n--;
-        shifted = true;
-      }
-
-      // 6. Populate previous tracks so Lock Screen / Bluetooth "Previous" works natively
-      if (!windowed || n < Math.ceil(behindLimit / 2)) {
-        while (n < behindLimit) {
-          const prev = this.predecessor(this.nativeMap[0]!);
-          if (prev === null || seen.has(prev)) break;
-          const before = playlist.trackCount;
-          playlist.insert(this.toSource(prev), 0);
-          if (playlist.trackCount <= before) break;
-          this.nativeMap.unshift(prev);
-          seen.add(prev);
-          n++;
-          shifted = true;
-        }
-      }
-    } catch {
-      // Ignore transient native sync errors
-    }
-
-    if (shifted) {
-      this.guardIndexSync();
-    }
-  }
-
-  private handleNativeTrackAdvance(queueIndex: number): void {
-    this.currentIndex = queueIndex;
-    this.lastPosition = 0;
-    this.finishGuard = false;
-
-    if (this.isCrossfadingOut) {
-      this.isCrossfadingOut = false;
-      this.isCrossfadingIn = this.crossfadeSeconds > 0;
-      if (!this.isCrossfadingIn) {
-        this.applyVolume(1.0);
-      }
-    } else {
-      this.isCrossfadingIn = false;
-      this.applyVolume(1.0);
-    }
-
-    const song = this.queueSongs[queueIndex];
-    if (song) {
-      this.updateMetadata(song);
-    }
-
-    this.callbacks?.onTrackChanged?.(queueIndex);
-    this.scheduleWindowFill(this.loadToken);
-  }
-
-  private attachListeners(playlist: AudioPlaylist): void {
-    this.detachListeners();
-
-    this.trackChangedSub = playlist.addListener('trackChanged', ({ currentIndex }) => {
-      if (this.playlist !== playlist || this.isIndexSyncBlocked()) return;
-      const queueIndex = this.nativeToQueueIndex(currentIndex);
-      if (queueIndex < 0 || queueIndex === this.currentIndex) return;
-      this.handleNativeTrackAdvance(queueIndex);
+    const player = createAudioPlayer(null, {
+      updateInterval: 250,
+      keepAudioSessionActive: true,
     });
 
-    this.statusSub = playlist.addListener('playlistStatusUpdate', (status: AudioPlaylistStatus) => {
-      if (this.playlist !== playlist) return;
+    this.player = player;
+    this.lockScreenActive = false;
+
+    try {
+      player.volume = this.getEffectiveVolume();
+      player.loop = this.repeatMode === 'one';
+      player.setPlaybackRate(this.playbackRate);
+    } catch {
+      // Ignore initial property errors
+    }
+
+    this.attachListeners(player);
+    return player;
+  }
+
+  private attachListeners(player: AudioPlayer): void {
+    this.statusSub?.remove();
+    this.statusSub = player.addListener('playbackStatusUpdate', (status: AudioStatus) => {
+      if (this.player !== player) return;
+
+      if (status.error) {
+        this.callbacks?.onError(status.error);
+      }
 
       const position = Number.isFinite(status.currentTime) ? status.currentTime : 0;
       const duration = Number.isFinite(status.duration) ? status.duration : 0;
@@ -508,14 +283,7 @@ class AudioEngine {
         this.lastPosition = position;
       }
 
-      if (!this.isIndexSyncBlocked() && typeof status.currentIndex === 'number') {
-        const queueIndex = this.nativeToQueueIndex(status.currentIndex);
-        if (queueIndex >= 0 && queueIndex !== this.currentIndex) {
-          this.handleNativeTrackAdvance(queueIndex);
-        }
-      }
-
-      // Detect unexpected OS-triggered pause (headphone unplugged, BT disconnected, call)
+      // Detect unexpected OS-triggered pause (headphone unplugged, BT disconnected, phone call)
       if (
         this.wasPlaying &&
         !status.playing &&
@@ -536,33 +304,89 @@ class AudioEngine {
         position,
         duration,
         didJustFinish: status.didJustFinish,
-        error: null,
+        error: status.error ?? null,
       });
 
-      if (status.didJustFinish && !this.finishGuard) {
+      if (status.didJustFinish && this.repeatMode !== 'one' && !this.finishGuard) {
         this.finishGuard = true;
-        const isLastTrack = this.currentIndex >= this.queueSongs.length - 1;
-        if (this.loopMode === 'none' && isLastTrack) {
-          this.isCrossfadingOut = false;
-          this.isCrossfadingIn = false;
+        this.isCrossfadingOut = false;
+        this.isCrossfadingIn = this.crossfadeSeconds > 0;
+        if (!this.isCrossfadingIn) {
           this.applyVolume(1.0);
-          this.callbacks?.onTrackFinished();
-        } else if (this.loopMode !== 'single') {
-          const next = this.successor(this.currentIndex);
-          if (next !== null) {
-            this.callbacks?.onTrackChanged?.(next);
-            void this.skipToIndex(next, true);
-          }
         }
+        this.callbacks?.onTrackFinished();
       } else if (!status.didJustFinish) {
         this.finishGuard = false;
       }
     });
   }
 
+  private syncLockScreenMetadata(player: AudioPlayer, song: Song, activateIfNeeded: boolean): void {
+    if (Platform.OS === 'web') return;
+
+    const canIncludeArtworkSync =
+      Platform.OS === 'ios' ||
+      (isValidArtworkUrlString(song.artworkUri) && artworkSafetyCache.get(song.artworkUri) === true);
+
+    const metadata = buildLockScreenMetadata(song, canIncludeArtworkSync);
+
+    try {
+      if (!this.lockScreenActive) {
+        if (!activateIfNeeded) return;
+        player.setActiveForLockScreen(true, metadata, {
+          showSeekBackward: true,
+          showSeekForward: true,
+          showNextTrack: false,
+          showPreviousTrack: false,
+        });
+        this.lockScreenActive = true;
+      } else {
+        player.updateLockScreenMetadata(metadata);
+      }
+    } catch {
+      return;
+    }
+
+    if (
+      Platform.OS === 'android' &&
+      !canIncludeArtworkSync &&
+      isValidArtworkUrlString(song.artworkUri) &&
+      artworkSafetyCache.get(song.artworkUri) !== false
+    ) {
+      const checkToken = ++this.artworkCheckToken;
+      const expectedSongId = song.id;
+      void checkAndroidArtworkSafe(song.artworkUri).then((safe) => {
+        if (!safe || checkToken !== this.artworkCheckToken) return;
+        if (
+          this.player !== player ||
+          !this.lockScreenActive ||
+          this.activeSong?.id !== expectedSongId
+        ) {
+          return;
+        }
+        try {
+          player.updateLockScreenMetadata(buildLockScreenMetadata(song, true));
+        } catch {
+          // Ignore late metadata refresh error
+        }
+      });
+    }
+  }
+
+  private ensureLockScreenActive(player: AudioPlayer, song: Song): void {
+    this.syncLockScreenMetadata(player, song, true);
+  }
+
+  private hasNextTrackInQueue(): boolean {
+    const len = this.queueSongs.length;
+    if (len <= 1) return false;
+    if (this.repeatMode === 'all') return true;
+    return this.currentIndex >= 0 && this.currentIndex + 1 < len;
+  }
+
   private updateCrossfadeEnvelope(isPlaying: boolean, position: number, duration: number): void {
     const fadeSec = this.crossfadeSeconds;
-    if (fadeSec <= 0 || this.loopMode === 'single') {
+    if (fadeSec <= 0 || this.repeatMode === 'one') {
       if (this.isCrossfadingOut || this.isCrossfadingIn) {
         this.isCrossfadingOut = false;
         this.isCrossfadingIn = false;
@@ -573,10 +397,8 @@ class AudioEngine {
 
     if (!isPlaying || duration <= 0) return;
 
-    const hasNextTrack = this.successor(this.currentIndex) !== null;
     const remaining = Math.max(0, duration - position);
-
-    if (hasNextTrack && duration > fadeSec + 1.5 && remaining <= fadeSec) {
+    if (this.hasNextTrackInQueue() && duration > fadeSec + 1.5 && remaining <= fadeSec) {
       this.isCrossfadingOut = true;
       this.isCrossfadingIn = false;
       const ratio = Math.min(1, Math.max(0, remaining / fadeSec));
@@ -601,6 +423,79 @@ class AudioEngine {
     }
   }
 
+  private async playSongInternal(
+    song: Song,
+    autoPlay: boolean,
+    startPosition = 0,
+    keepFadeIn = false
+  ): Promise<void> {
+    if (!song.fileUri || typeof song.fileUri !== 'string') {
+      this.callbacks?.onError(`فایل صوتی «${song.title}» معتبر نیست.`);
+      return;
+    }
+
+    const token = ++this.loadToken;
+    this.activeSong = song;
+    this.lastPosition = Math.max(0, startPosition);
+    this.finishGuard = false;
+    this.isCrossfadingOut = false;
+    if (!keepFadeIn) {
+      this.isCrossfadingIn = false;
+    }
+    this.userPaused = !autoPlay;
+
+    if (!this.isModeConfigured) {
+      await this.configureAudioSession();
+      if (token !== this.loadToken) return;
+    }
+
+    try {
+      const player = this.ensurePlayer();
+      if (token !== this.loadToken) return;
+
+      // If caller asked to load paused while something is playing, pause first because
+      // native AudioPlayer.replace() auto-resumes when `wasPlaying` is true.
+      if (!autoPlay) {
+        try {
+          player.pause();
+        } catch {
+          // Ignore pause error
+        }
+      }
+
+      player.replace({ uri: song.fileUri, name: song.title });
+      player.loop = this.repeatMode === 'one';
+      player.setPlaybackRate(this.playbackRate);
+      this.applyVolume(this.isCrossfadingIn ? 0.15 : 1.0);
+
+      if (autoPlay) {
+        this.ensureLockScreenActive(player, song);
+      } else {
+        this.updateMetadata(song);
+      }
+
+      if (startPosition > 0) {
+        try {
+          await player.seekTo(startPosition);
+        } catch {
+          // Ignore seek errors before buffering completes
+        }
+        if (token !== this.loadToken) return;
+      }
+
+      if (autoPlay && token === this.loadToken) {
+        player.play();
+      }
+    } catch (err) {
+      if (token !== this.loadToken) return;
+      this.callbacks?.onError(
+        err instanceof Error
+          ? `خطا در پخش «${song.title}»: ${err.message}`
+          : `امکان پخش «${song.title}» وجود ندارد. ممکن است فایل صوتی در دسترس نباشد.`
+      );
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Loading & navigation
   // ---------------------------------------------------------------------------
@@ -609,204 +504,43 @@ class AudioEngine {
     songs: Song[],
     startIndex = 0,
     autoPlay = true,
-    startPosition = 0,
-    forceRecreate = false
+    startPosition = 0
   ): Promise<void> {
     if (songs.length === 0) return;
 
-    this.ensureAppStateListener();
-    this.clearPlayWatchdog();
     const clampedIndex = Math.max(0, Math.min(startIndex, songs.length - 1));
-    const activeSong = songs[clampedIndex]!;
-    const healthy = !forceRecreate && this.isPlaylistHealthy();
-
-    // Fast path 1: same queue, healthy native player, and target is already in the native window
-    if (healthy && this.playlist && this.isSameQueue(songs) && this.nativeMap.includes(clampedIndex)) {
-      this.queueSongs = [...songs];
-      await this.skipToIndex(clampedIndex, autoPlay);
-      if (startPosition > 0) {
-        await this.seekTo(startPosition);
-      }
-      return;
-    }
-
-    // Fast path 2: reuse the existing healthy AudioPlaylist in-place (different queue or out-of-window)
-    // Avoids tearing down ExoPlayer, MediaSession, and AudioControlsService on song switches!
-    if (healthy && this.playlist) {
-      const token = ++this.loadToken;
-      this.clearWindowFillTimer();
-      this.queueSongs = [...songs];
-      this.currentIndex = clampedIndex;
-      this.lastPosition = startPosition;
-      this.guardIndexSync();
-      this.finishGuard = false;
-      this.isCrossfadingOut = false;
-      this.isCrossfadingIn = false;
-      this.userPaused = !autoPlay;
-
-      if (this.swapActiveTrackInPlace(this.playlist, clampedIndex)) {
-        try {
-          this.applyVolume(1.0);
-          if (autoPlay) {
-            this.ensureLockScreenActive(this.playlist, activeSong);
-          } else {
-            this.updateMetadata(activeSong);
-          }
-          if (startPosition > 0) {
-            try {
-              await this.playlist.seekTo(startPosition);
-            } catch {
-              // Ignore pre-buffer seek error
-            }
-          }
-          if (autoPlay && token === this.loadToken) {
-            this.playlist.play();
-          }
-          this.scheduleWindowFill(token);
-          return;
-        } catch {
-          // Fall through to full rebuild below if in-place playback fails
-        }
-      }
-    }
-
-    // Full creation path (first launch, or recovery after notification dismissal / STATE_IDLE)
-    const token = ++this.loadToken;
-    if (!this.isModeConfigured) {
-      await this.configureAudioSession();
-      if (token !== this.loadToken) return;
-    }
-
-    const hadPrevious = this.destroyPlaylist();
-    if (hadPrevious) {
-      // Allow Android's Main Looper to finish AudioControlsService.clearSessionInternal()
-      // before binding a brand-new MediaSession so there is zero teardown/startup race.
-      await delay(REBUILD_SETTLE_DELAY_MS);
-      if (token !== this.loadToken) return;
-    }
-
+    const song = songs[clampedIndex]!;
     this.queueSongs = [...songs];
     this.currentIndex = clampedIndex;
-    this.lastPosition = startPosition;
-    this.needsSessionRebuild = false;
-    this.finishGuard = false;
-    this.isCrossfadingOut = false;
-    this.isCrossfadingIn = false;
-    this.userPaused = !autoPlay;
 
-    try {
-      const playlist = createAudioPlaylist({
-        sources: [this.toSource(clampedIndex)],
-        updateInterval: 250,
-        loop: this.loopMode,
-      });
-
-      if (token !== this.loadToken) {
-        try {
-          playlist.pause();
-          playlist.clear();
-          playlist.destroy();
-        } catch {
-          // Ignore stale cleanup
-        }
-        return;
-      }
-
-      this.playlist = playlist;
-      this.lockScreenActive = false;
-      this.nativeMap = [clampedIndex];
-      this.guardIndexSync();
-      playlist.volume = this.getEffectiveVolume();
-      playlist.playbackRate = this.playbackRate;
-
-      this.attachListeners(playlist);
-      if (autoPlay) {
-        this.ensureLockScreenActive(playlist, activeSong);
-      }
-
-      if (startPosition > 0) {
-        try {
-          await playlist.seekTo(startPosition);
-        } catch {
-          // Ignore pre-buffer seek failure
-        }
-      }
-
-      if (autoPlay && token === this.loadToken) {
-        playlist.play();
-      }
-
-      this.scheduleWindowFill(token);
-    } catch (err) {
-      this.callbacks?.onError(
-        err instanceof Error
-          ? `خطا در پخش «${activeSong.title}»: ${err.message}`
-          : `امکان پخش «${activeSong.title}» وجود ندارد. ممکن است فایل صوتی در دسترس نباشد.`
-      );
-    }
+    await this.playSongInternal(song, autoPlay, startPosition, false);
   }
 
-  async skipToIndex(index: number, autoPlay = true): Promise<void> {
+  async skipToIndex(index: number, autoPlay = true, useCrossfade = false): Promise<void> {
     if (index < 0 || index >= this.queueSongs.length) return;
     const song = this.queueSongs[index]!;
-
-    const nativeIndex = this.nativeMap.indexOf(index);
-    if (!this.playlist || nativeIndex < 0 || !this.isPlaylistHealthy()) {
-      await this.setQueueAndPlay(this.queueSongs, index, autoPlay, 0, !this.isPlaylistHealthy());
-      return;
-    }
-
-    const token = ++this.loadToken;
-    this.clearPlayWatchdog();
-    this.clearWindowFillTimer();
     this.currentIndex = index;
-    this.lastPosition = 0;
-    this.guardIndexSync();
-    this.finishGuard = false;
-    this.isCrossfadingOut = false;
-    this.isCrossfadingIn = false;
-    this.userPaused = !autoPlay;
 
-    try {
-      this.applyVolume(1.0);
-      this.playlist.skipTo(nativeIndex);
-      if (autoPlay) {
-        this.ensureLockScreenActive(this.playlist, song);
-        this.playlist.play();
-      } else {
-        this.updateMetadata(song);
-      }
-      this.scheduleWindowFill(token);
-    } catch (err) {
-      this.callbacks?.onError(
-        err instanceof Error
-          ? `خطا در پخش «${song.title}»: ${err.message}`
-          : `امکان پخش «${song.title}» وجود ندارد.`
-      );
-    }
+    await this.playSongInternal(song, autoPlay, 0, useCrossfade && this.crossfadeSeconds > 0);
   }
 
   async loadAndPlay(song: Song, autoPlay = true, startPosition = 0): Promise<void> {
     const existingIdx = this.queueSongs.findIndex((s) => s.id === song.id);
-    if (this.playlist && existingIdx >= 0 && this.isPlaylistHealthy()) {
-      await this.skipToIndex(existingIdx, autoPlay);
-      if (startPosition > 0) {
-        await this.seekTo(startPosition);
-      }
-      return;
+    if (existingIdx >= 0) {
+      this.currentIndex = existingIdx;
+    } else {
+      this.queueSongs = [song];
+      this.currentIndex = 0;
     }
-    await this.setQueueAndPlay([song], 0, autoPlay, startPosition);
+    await this.playSongInternal(song, autoPlay, startPosition, false);
   }
 
   // ---------------------------------------------------------------------------
-  // Live queue mutations
+  // Live queue mutations (JS-managed; zero native queue mutations)
   // ---------------------------------------------------------------------------
 
   addSongToQueue(song: Song): void {
     this.queueSongs.push(song);
-    if (this.playlist && !this.windowFillTimer) {
-      this.scheduleWindowFill(this.loadToken);
-    }
   }
 
   insertSongInQueue(song: Song, index: number): void {
@@ -815,164 +549,64 @@ class AudioEngine {
     if (clamped <= this.currentIndex) {
       this.currentIndex += 1;
     }
-    this.nativeMap = this.nativeMap.map((i) => (i >= clamped ? i + 1 : i));
-
-    if (this.playlist && !this.windowFillTimer) {
-      const prevPos = clamped > 0 ? this.nativeMap.indexOf(clamped - 1) : -1;
-      let slot = -1;
-      if (prevPos >= 0) {
-        slot = prevPos + 1;
-      } else if (this.nativeMap[0] === clamped + 1) {
-        slot = 0;
-      }
-      if (slot >= 0) {
-        try {
-          const activeNative = this.nativeMap.indexOf(this.currentIndex);
-          const before = this.playlist.trackCount;
-          this.playlist.insert(this.toSource(clamped), slot);
-          if (this.playlist.trackCount > before) {
-            this.nativeMap.splice(slot, 0, clamped);
-            if (slot <= activeNative) {
-              this.guardIndexSync();
-            }
-          }
-        } catch {
-          // Ignore native queue sync error
-        }
-      }
-      this.scheduleWindowFill(this.loadToken);
-    }
   }
 
   removeSongFromQueue(index: number): void {
     if (index < 0 || index >= this.queueSongs.length) return;
-
-    const nativePos = this.nativeMap.indexOf(index);
-    const activeNative = this.nativeMap.indexOf(this.currentIndex);
-
     this.queueSongs.splice(index, 1);
     if (index < this.currentIndex) {
       this.currentIndex -= 1;
     }
-
-    if (nativePos >= 0) {
-      if (this.playlist) {
-        try {
-          this.playlist.remove(nativePos);
-        } catch {
-          // Ignore native queue sync error
-        }
-        if (nativePos <= activeNative) {
-          this.guardIndexSync();
-        }
-      }
-      this.nativeMap.splice(nativePos, 1);
-    }
-    this.nativeMap = this.nativeMap.map((i) => (i > index ? i - 1 : i));
-    if (this.playlist && !this.windowFillTimer) {
-      this.scheduleWindowFill(this.loadToken);
-    }
   }
 
   syncQueueOrder(songs: Song[], newCurrentIndex: number): void {
-    const playlist = this.playlist;
-    if (!playlist || songs.length === 0 || newCurrentIndex < 0) {
-      this.queueSongs = [...songs];
-      this.currentIndex = newCurrentIndex;
-      if (!playlist) this.nativeMap = [];
-      return;
-    }
-
-    this.clearWindowFillTimer();
-
-    try {
-      const activeNative = playlist.currentIndex;
-      const count = playlist.trackCount;
-
-      for (let i = count - 1; i > activeNative; i--) {
-        playlist.remove(i);
-      }
-      for (let i = activeNative - 1; i >= 0; i--) {
-        playlist.remove(0);
-      }
-
-      this.queueSongs = [...songs];
-      this.currentIndex = newCurrentIndex;
-      this.nativeMap = [newCurrentIndex];
-      this.guardIndexSync();
-      this.scheduleWindowFill(this.loadToken);
-    } catch {
-      this.queueSongs = [...songs];
-      this.currentIndex = newCurrentIndex;
-    }
+    this.queueSongs = [...songs];
+    this.currentIndex = newCurrentIndex;
+    this.activeSong =
+      newCurrentIndex >= 0 && newCurrentIndex < this.queueSongs.length
+        ? this.queueSongs[newCurrentIndex]!
+        : null;
   }
 
   async preloadNextTrack(_song: Song | null): Promise<void> {
-    // ExoPlayer buffers the next track in AudioPlaylist natively; kept as no-op for compatibility.
+    // No-op: local file playback via ExoPlayer DefaultDataSource starts instantaneously without
+    // loading entire MP3 files into Java heap via AudioPreloadManager.
   }
 
   // ---------------------------------------------------------------------------
   // Transport
   // ---------------------------------------------------------------------------
 
-  private rebuildAtLastPosition(): void {
-    if (this.queueSongs.length > 0 && this.currentIndex >= 0) {
-      void this.setQueueAndPlay(
-        this.queueSongs,
-        this.currentIndex,
-        true,
-        this.lastPosition,
-        true
-      );
-    }
-  }
-
   play(): void {
     this.userPaused = false;
-    this.clearPlayWatchdog();
-
-    if (!this.playlist || !this.isPlaylistHealthy()) {
-      this.rebuildAtLastPosition();
+    if (!this.player) {
+      const target =
+        this.activeSong ??
+        (this.currentIndex >= 0 && this.currentIndex < this.queueSongs.length
+          ? this.queueSongs[this.currentIndex]!
+          : null);
+      if (target) {
+        void this.playSongInternal(target, true, this.lastPosition, false);
+      }
       return;
     }
 
     try {
-      const activeSong =
-        this.currentIndex >= 0 && this.currentIndex < this.queueSongs.length
-          ? this.queueSongs[this.currentIndex]
-          : null;
-      if (activeSong) {
-        this.ensureLockScreenActive(this.playlist, activeSong);
+      if (this.activeSong) {
+        this.ensureLockScreenActive(this.player, this.activeSong);
       }
-      this.playlist.play();
-
-      this.playWatchdog = setTimeout(() => {
-        this.playWatchdog = null;
-        if (this.userPaused || !this.playlist) return;
-        try {
-          if (!this.playlist.playing && !this.playlist.isBuffering) {
-            this.rebuildAtLastPosition();
-          }
-        } catch {
-          // Ignore watchdog error
-        }
-      }, 450);
+      this.player.play();
     } catch (err) {
-      if (this.queueSongs.length > 0 && this.currentIndex >= 0) {
-        this.rebuildAtLastPosition();
-      } else {
-        this.callbacks?.onError(
-          err instanceof Error ? err.message : 'امکان ادامه پخش وجود ندارد.'
-        );
-      }
+      this.callbacks?.onError(
+        err instanceof Error ? err.message : 'امکان ادامه پخش وجود ندارد.'
+      );
     }
   }
 
   pause(): void {
     this.userPaused = true;
-    this.clearPlayWatchdog();
     try {
-      this.playlist?.pause();
+      this.player?.pause();
     } catch {
       // Ignore pause errors when unloaded
     }
@@ -980,16 +614,14 @@ class AudioEngine {
 
   async stop(): Promise<void> {
     this.userPaused = true;
-    this.clearPlayWatchdog();
-    this.clearWindowFillTimer();
+    this.loadToken += 1;
     this.isCrossfadingOut = false;
     this.isCrossfadingIn = false;
-    if (!this.playlist) return;
+    this.lastPosition = 0;
+    if (!this.player) return;
     try {
-      this.playlist.pause();
-      await this.playlist.seekTo(0);
-      this.playlist.clearLockScreenControls();
-      this.lockScreenActive = false;
+      this.player.pause();
+      await this.player.seekTo(0);
     } catch {
       // Ignore stop errors
     }
@@ -998,12 +630,12 @@ class AudioEngine {
   async seekTo(seconds: number): Promise<void> {
     const clamped = Math.max(0, seconds);
     this.lastPosition = clamped;
-    if (!this.playlist) return;
+    if (!this.player) return;
     this.isCrossfadingOut = false;
     this.isCrossfadingIn = false;
     this.applyVolume(1.0);
     try {
-      await this.playlist.seekTo(clamped);
+      await this.player.seekTo(clamped);
     } catch (err) {
       this.callbacks?.onError(
         err instanceof Error ? err.message : 'امکان جابه‌جایی زمان پخش وجود ندارد.'
@@ -1017,9 +649,9 @@ class AudioEngine {
 
   setPlaybackRate(rate: number): void {
     this.playbackRate = Math.min(2.0, Math.max(0.5, rate));
-    if (this.playlist) {
+    if (this.player) {
       try {
-        this.playlist.playbackRate = this.playbackRate;
+        this.player.setPlaybackRate(this.playbackRate);
       } catch {
         // Ignore rate error if unloaded
       }
@@ -1042,15 +674,12 @@ class AudioEngine {
   }
 
   setRepeatMode(mode: RepeatMode): void {
-    this.loopMode = toPlaylistLoopMode(mode);
-    if (this.playlist) {
+    this.repeatMode = mode;
+    if (this.player) {
       try {
-        this.playlist.loop = this.loopMode;
+        this.player.loop = mode === 'one';
       } catch {
         // Ignore loop update error
-      }
-      if (!this.windowFillTimer) {
-        this.scheduleWindowFill(this.loadToken);
       }
     }
   }
@@ -1060,7 +689,7 @@ class AudioEngine {
   }
 
   setGaplessPlayback(_enabled: boolean): void {
-    // ExoPlayer playlists are natively gapless
+    // Kept for settings store compatibility
   }
 
   setCrossfadeSeconds(seconds: number): void {
@@ -1073,27 +702,32 @@ class AudioEngine {
   }
 
   updateMetadata(song: Song): void {
-    if (!this.lockScreenActive) return;
-    try {
-      this.playlist?.updateLockScreenMetadata({
-        title: song.title,
-        artist: song.artist,
-        albumTitle: song.album,
-        artworkUrl: song.artworkUri ?? undefined,
-      });
-    } catch {
-      // Ignore if lock screen is inactive
-    }
+    if (!this.lockScreenActive || !this.player) return;
+    this.syncLockScreenMetadata(this.player, song, false);
   }
 
   destroy(): void {
+    this.loadToken += 1;
+    this.artworkCheckToken += 1;
     this.isCrossfadingOut = false;
     this.isCrossfadingIn = false;
-    this.clearPlayWatchdog();
-    this.clearWindowFillTimer();
-    this.destroyPlaylist();
+    this.statusSub?.remove();
+    this.statusSub = null;
+    if (this.player) {
+      try {
+        this.player.pause();
+        this.player.clearLockScreenControls();
+        this.player.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.player = null;
+    }
+    this.lockScreenActive = false;
     this.queueSongs = [];
     this.currentIndex = -1;
+    this.activeSong = null;
+    this.lastPosition = 0;
   }
 }
 

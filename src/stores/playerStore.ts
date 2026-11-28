@@ -225,8 +225,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           get().pause();
           return;
         }
-        set({ isPlaying: false });
-        get().persistPlaybackState();
+        void get().nextTrack(true, true);
       },
       onExternalPause: () => {
         set({ isPlaying: false });
@@ -280,7 +279,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     get().persistPlaybackState();
   },
 
-  playSongAtIndex: async (index) => {
+  playSongAtIndex: async (index, useCrossfade = false) => {
     const { queue } = get();
     if (index < 0 || index >= queue.length) return;
     const song = queue[index]!;
@@ -294,7 +293,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       error: null,
     });
 
-    await audioEngine.skipToIndex(index, true);
+    await audioEngine.skipToIndex(index, true, useCrossfade);
     useLibraryStore.getState().recordSongPlayed(song.id);
     get().persistPlaybackState();
   },

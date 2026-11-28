@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dimensions,
   Pressable,
@@ -97,66 +97,74 @@ export default function NowPlayingScreen() {
     });
   }, [isPlaying, artworkScale]);
 
-  const triggerNext = () => {
+  const triggerNext = useCallback(() => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     void nextTrack(false);
-  };
+  }, [nextTrack]);
 
-  const triggerPrev = () => {
+  const triggerPrev = useCallback(() => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     void previousTrack();
-  };
+  }, [previousTrack]);
 
-  const dismissPlayer = () => {
+  const dismissPlayer = useCallback(() => {
     router.back();
-  };
+  }, []);
 
   // Horizontal swipe on artwork -> next/prev track; downward swipe -> close player
-  const artworkPanGesture = Gesture.Pan()
-    .activeOffsetX([-18, 18])
-    .activeOffsetY([22, 1000])
-    .onUpdate((e) => {
-      if (Math.abs(e.translationX) >= Math.abs(e.translationY)) {
-        artworkTranslateX.value = Math.max(-110, Math.min(110, e.translationX));
-      } else if (e.translationY > 0) {
-        screenTranslateY.value = Math.min(180, e.translationY);
-      }
-    })
-    .onEnd((e) => {
-      if (Math.abs(e.translationX) >= Math.abs(e.translationY)) {
-        if (e.translationX <= -SWIPE_X_THRESHOLD) {
-          runOnJS(triggerNext)();
-        } else if (e.translationX >= SWIPE_X_THRESHOLD) {
-          runOnJS(triggerPrev)();
-        }
-      } else if (e.translationY >= SWIPE_DOWN_THRESHOLD) {
-        runOnJS(dismissPlayer)();
-      }
-      artworkTranslateX.value = withSpring(0, { damping: 18, stiffness: 200 });
-      screenTranslateY.value = withSpring(0, { damping: 20, stiffness: 220 });
-    })
-    .onFinalize(() => {
-      artworkTranslateX.value = withSpring(0, { damping: 18, stiffness: 200 });
-      screenTranslateY.value = withSpring(0, { damping: 20, stiffness: 220 });
-    });
+  const artworkPanGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-18, 18])
+        .activeOffsetY([22, 1000])
+        .onUpdate((e) => {
+          if (Math.abs(e.translationX) >= Math.abs(e.translationY)) {
+            artworkTranslateX.set(Math.max(-110, Math.min(110, e.translationX)));
+          } else if (e.translationY > 0) {
+            screenTranslateY.set(Math.min(180, e.translationY));
+          }
+        })
+        .onEnd((e) => {
+          if (Math.abs(e.translationX) >= Math.abs(e.translationY)) {
+            if (e.translationX <= -SWIPE_X_THRESHOLD) {
+              runOnJS(triggerNext)();
+            } else if (e.translationX >= SWIPE_X_THRESHOLD) {
+              runOnJS(triggerPrev)();
+            }
+          } else if (e.translationY >= SWIPE_DOWN_THRESHOLD) {
+            runOnJS(dismissPlayer)();
+          }
+          artworkTranslateX.set(withSpring(0, { damping: 18, stiffness: 200 }));
+          screenTranslateY.set(withSpring(0, { damping: 20, stiffness: 220 }));
+        })
+        .onFinalize(() => {
+          artworkTranslateX.set(withSpring(0, { damping: 18, stiffness: 200 }));
+          screenTranslateY.set(withSpring(0, { damping: 20, stiffness: 220 }));
+        }),
+    [artworkTranslateX, screenTranslateY, triggerNext, triggerPrev, dismissPlayer]
+  );
 
   // Downward swipe on top header bar to dismiss even when lyrics are open
-  const headerDismissGesture = Gesture.Pan()
-    .activeOffsetY([16, 1000])
-    .onUpdate((e) => {
-      if (e.translationY > 0) {
-        screenTranslateY.value = Math.min(180, e.translationY);
-      }
-    })
-    .onEnd((e) => {
-      if (e.translationY >= SWIPE_DOWN_THRESHOLD) {
-        runOnJS(dismissPlayer)();
-      }
-      screenTranslateY.value = withSpring(0, { damping: 20, stiffness: 220 });
-    })
-    .onFinalize(() => {
-      screenTranslateY.value = withSpring(0, { damping: 20, stiffness: 220 });
-    });
+  const headerDismissGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetY([16, 1000])
+        .onUpdate((e) => {
+          if (e.translationY > 0) {
+            screenTranslateY.set(Math.min(180, e.translationY));
+          }
+        })
+        .onEnd((e) => {
+          if (e.translationY >= SWIPE_DOWN_THRESHOLD) {
+            runOnJS(dismissPlayer)();
+          }
+          screenTranslateY.set(withSpring(0, { damping: 20, stiffness: 220 }));
+        })
+        .onFinalize(() => {
+          screenTranslateY.set(withSpring(0, { damping: 20, stiffness: 220 }));
+        }),
+    [screenTranslateY, dismissPlayer]
+  );
 
   const animatedArtworkStyle = useAnimatedStyle(() => ({
     transform: [

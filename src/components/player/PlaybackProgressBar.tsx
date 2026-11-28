@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -58,52 +58,66 @@ export function PlaybackProgressBar({
     setIsSeekingUi(false);
   }, []);
 
-  const panGesture = Gesture.Pan()
-    .minDistance(0)
-    .hitSlop({ top: 14, bottom: 14, left: 8, right: 8 })
-    .onBegin((e) => {
-      const width = barWidthSV.get();
-      const dur = durationSV.get();
-      if (width <= 0 || dur <= 0) return;
-      isSeekingSV.set(true);
-      thumbScaleSV.set(withTiming(1.3, { duration: 100 }));
-      const ratio = Math.min(1, Math.max(0, e.x / width));
-      progressSV.set(ratio);
-      runOnJS(handleSeekStart)(ratio * dur);
-    })
-    .onUpdate((e) => {
-      const width = barWidthSV.get();
-      const dur = durationSV.get();
-      if (width <= 0 || dur <= 0) return;
-      const ratio = Math.min(1, Math.max(0, e.x / width));
-      progressSV.set(ratio);
-      runOnJS(handleSeekUpdate)(ratio * dur);
-    })
-    .onEnd((e) => {
-      const width = barWidthSV.get();
-      const dur = durationSV.get();
-      isSeekingSV.set(false);
-      thumbScaleSV.set(withTiming(1, { duration: 120 }));
-      if (width <= 0 || dur <= 0) {
-        runOnJS(handleSeekCancel)();
-        return;
-      }
-      const ratio = Math.min(1, Math.max(0, e.x / width));
-      progressSV.set(ratio);
-      runOnJS(handleSeekCommit)(ratio * dur);
-    })
-    .onFinalize((_, success) => {
-      if (!success && isSeekingSV.get()) {
-        isSeekingSV.set(false);
-        thumbScaleSV.set(withTiming(1, { duration: 120 }));
-        const dur = durationSV.get();
-        if (dur > 0) {
-          runOnJS(handleSeekCommit)(progressSV.get() * dur);
-        } else {
-          runOnJS(handleSeekCancel)();
-        }
-      }
-    });
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .minDistance(0)
+        .hitSlop({ top: 14, bottom: 14, left: 8, right: 8 })
+        .onBegin((e) => {
+          const width = barWidthSV.get();
+          const dur = durationSV.get();
+          if (width <= 0 || dur <= 0) return;
+          isSeekingSV.set(true);
+          thumbScaleSV.set(withTiming(1.3, { duration: 100 }));
+          const ratio = Math.min(1, Math.max(0, e.x / width));
+          progressSV.set(ratio);
+          runOnJS(handleSeekStart)(ratio * dur);
+        })
+        .onUpdate((e) => {
+          const width = barWidthSV.get();
+          const dur = durationSV.get();
+          if (width <= 0 || dur <= 0) return;
+          const ratio = Math.min(1, Math.max(0, e.x / width));
+          progressSV.set(ratio);
+          runOnJS(handleSeekUpdate)(ratio * dur);
+        })
+        .onEnd((e) => {
+          const width = barWidthSV.get();
+          const dur = durationSV.get();
+          isSeekingSV.set(false);
+          thumbScaleSV.set(withTiming(1, { duration: 120 }));
+          if (width <= 0 || dur <= 0) {
+            runOnJS(handleSeekCancel)();
+            return;
+          }
+          const ratio = Math.min(1, Math.max(0, e.x / width));
+          progressSV.set(ratio);
+          runOnJS(handleSeekCommit)(ratio * dur);
+        })
+        .onFinalize((_, success) => {
+          if (!success && isSeekingSV.get()) {
+            isSeekingSV.set(false);
+            thumbScaleSV.set(withTiming(1, { duration: 120 }));
+            const dur = durationSV.get();
+            if (dur > 0) {
+              runOnJS(handleSeekCommit)(progressSV.get() * dur);
+            } else {
+              runOnJS(handleSeekCancel)();
+            }
+          }
+        }),
+    [
+      barWidthSV,
+      durationSV,
+      isSeekingSV,
+      progressSV,
+      thumbScaleSV,
+      handleSeekStart,
+      handleSeekUpdate,
+      handleSeekCommit,
+      handleSeekCancel,
+    ]
+  );
 
   useEffect(() => {
     durationSV.set(safeDuration);
