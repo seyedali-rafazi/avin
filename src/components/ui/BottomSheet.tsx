@@ -138,7 +138,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Colors.overlay,
     justifyContent: 'flex-end',
-    direction: 'rtl',
+    direction: 'ltr',
   },
   sheet: {
     backgroundColor: Colors.surface,
@@ -147,7 +147,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: Colors.border,
     maxHeight: '80%',
-    direction: 'rtl',
+    direction: 'ltr',
   },
   handle: {
     width: 38,
@@ -159,32 +159,36 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.md,
   },
   header: {
-    direction: 'rtl',
+    direction: 'ltr',
     paddingHorizontal: Spacing.xl,
     paddingBottom: Spacing.md,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: Colors.divider,
-    alignItems: 'flex-start',
+    alignItems: 'flex-end',
   },
   headerTitle: {
     alignSelf: 'stretch',
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
   subtitle: {
     ...Typography.subtitle,
     alignSelf: 'stretch',
+    textAlign: 'right',
+    writingDirection: 'rtl',
     marginTop: 2,
   },
   content: {
-    direction: 'rtl',
+    direction: 'ltr',
     paddingTop: Spacing.xs,
   },
   scrollContent: {
-    direction: 'rtl',
+    direction: 'ltr',
     paddingBottom: Spacing.sm,
   },
   optionRow: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     paddingHorizontal: Spacing.xl,
     paddingVertical: 14,
@@ -206,9 +210,11 @@ const styles = StyleSheet.create({
   },
   optionTextWrap: {
     flex: 1,
-    alignItems: 'flex-start',
+    direction: 'ltr',
+    alignItems: 'flex-end',
   },
   optionLabel: {
+    alignSelf: 'stretch',
     fontFamily: Fonts.medium,
     fontSize: 14,
     lineHeight: 22,
@@ -217,6 +223,7 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   optionSubtitle: {
+    alignSelf: 'stretch',
     fontFamily: Fonts.regular,
     fontSize: 11.5,
     lineHeight: 18,
@@ -241,6 +248,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     color: Colors.textMuted,
+    writingDirection: 'rtl',
   },
   selectedRightText: {
     fontFamily: Fonts.semiBold,

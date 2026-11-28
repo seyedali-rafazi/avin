@@ -177,8 +177,8 @@ const styles = StyleSheet.create({
     zIndex: 20,
   },
   feedbackPill: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: Spacing.sm,
     backgroundColor: 'rgba(27, 21, 38, 0.94)',
@@ -200,15 +200,15 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
   },
   sheetContent: {
-    direction: 'rtl',
+    direction: 'ltr',
     paddingHorizontal: Spacing.lg,
     paddingTop: Spacing.sm,
     paddingBottom: Spacing.lg,
     gap: Spacing.md,
   },
   toggleCard: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: Spacing.md,
@@ -221,13 +221,13 @@ const styles = StyleSheet.create({
   },
   toggleMeta: {
     flex: 1,
-    direction: 'rtl',
-    alignItems: 'flex-start',
+    direction: 'ltr',
+    alignItems: 'flex-end',
     gap: 2,
   },
   toggleTitleRow: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: Spacing.xs,
   },
@@ -263,7 +263,7 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   errorBox: {
-    direction: 'rtl',
+    direction: 'ltr',
     backgroundColor: Colors.dangerMuted,
     borderRadius: Radii.md,
     borderWidth: 1,
@@ -281,7 +281,7 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   guideList: {
-    direction: 'rtl',
+    direction: 'ltr',
     backgroundColor: Colors.surfaceElevated,
     borderRadius: Radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
@@ -290,8 +290,8 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.xs,
   },
   guideRow: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: Spacing.md,
     paddingVertical: Spacing.sm,
@@ -311,8 +311,8 @@ const styles = StyleSheet.create({
   },
   guideTextWrap: {
     flex: 1,
-    direction: 'rtl',
-    alignItems: 'flex-start',
+    direction: 'ltr',
+    alignItems: 'flex-end',
     gap: 1,
   },
   guideTitle: {

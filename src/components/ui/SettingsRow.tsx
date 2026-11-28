@@ -83,7 +83,7 @@ export function SettingsRow({
 
 const styles = StyleSheet.create({
   section: {
-    direction: 'rtl',
+    direction: 'ltr',
     marginBottom: Spacing.xl,
     paddingHorizontal: Layout.screenPadding,
   },
@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   card: {
-    direction: 'rtl',
+    direction: 'ltr',
     backgroundColor: Colors.surface,
     borderRadius: Radii.xl,
     borderWidth: StyleSheet.hairlineWidth,
@@ -107,8 +107,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   row: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: Spacing.lg,
@@ -121,8 +121,8 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.divider,
   },
   start: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     flex: 1,
     gap: Spacing.md,
@@ -134,8 +134,8 @@ const styles = StyleSheet.create({
   },
   labelWrap: {
     flex: 1,
-    direction: 'rtl',
-    alignItems: 'flex-start',
+    direction: 'ltr',
+    alignItems: 'flex-end',
   },
   title: {
     alignSelf: 'stretch',
@@ -160,8 +160,8 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   end: {
-    direction: 'rtl',
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: Spacing.xs,
   },
@@ -170,6 +170,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 20,
     color: Colors.textSecondary,
+    textAlign: 'left',
+    writingDirection: 'rtl',
   },
   pressed: {
     backgroundColor: Colors.surfaceElevated,

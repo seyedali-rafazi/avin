@@ -156,11 +156,13 @@ export function AudioEffectsSheet({ visible, onClose }: AudioEffectsSheetProps) 
 
 const styles = StyleSheet.create({
   content: {
+    direction: 'ltr',
     paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.lg,
     gap: Spacing.md,
   },
   sectionCard: {
+    direction: 'ltr',
     backgroundColor: Colors.surfaceElevated,
     borderRadius: Radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
@@ -169,7 +171,8 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   rowBetween: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
@@ -177,9 +180,12 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.semiBold,
     fontSize: 13.5,
     color: Colors.textPrimary,
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
   muteBtn: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: 6,
   },
@@ -219,6 +225,7 @@ const styles = StyleSheet.create({
     marginTop: Spacing.xs,
   },
   bandRow: {
+    direction: 'ltr',
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.sm,
@@ -250,5 +257,7 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.medium,
     fontSize: 13,
     color: Colors.textPrimary,
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
 });

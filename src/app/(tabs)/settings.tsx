@@ -495,9 +495,11 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   scrollContent: {
+    direction: 'ltr',
     paddingBottom: 110,
   },
   sheetBox: {
+    direction: 'ltr',
     paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.lg,
     gap: Spacing.md,
@@ -513,7 +515,8 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
   },
   addFolderRow: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: Spacing.sm,
   },
@@ -528,21 +531,25 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.regular,
     fontSize: 13,
     color: Colors.textPrimary,
+    writingDirection: 'rtl',
   },
   emptyBlacklistText: {
     fontFamily: Fonts.regular,
     fontSize: 12.5,
     color: Colors.textSecondary,
     textAlign: 'center',
+    writingDirection: 'rtl',
     paddingVertical: Spacing.sm,
   },
   chipsWrap: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     flexWrap: 'wrap',
     gap: Spacing.xs,
   },
   chip: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: 6,
     backgroundColor: Colors.surfaceElevated,
@@ -553,7 +560,8 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   quickChip: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: 5,
     backgroundColor: Colors.surface,
@@ -569,15 +577,18 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
   },
   quickFoldersWrap: {
+    direction: 'ltr',
     gap: Spacing.xs,
     paddingTop: Spacing.xs,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Colors.divider,
   },
   quickFoldersTitle: {
+    alignSelf: 'stretch',
     fontFamily: Fonts.medium,
     fontSize: 12,
     color: Colors.textSecondary,
     textAlign: 'right',
+    writingDirection: 'rtl',
   },
 });

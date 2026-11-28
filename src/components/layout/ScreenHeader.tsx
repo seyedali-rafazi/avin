@@ -34,7 +34,7 @@ export function ScreenHeader({
         ) : null}
         <View style={styles.textBlock}>
           <Text
-            style={onBack ? Typography.greeting : Typography.screenTitle}
+            style={[onBack ? Typography.greeting : Typography.screenTitle, styles.title]}
             numberOfLines={1}
           >
             {title}
@@ -53,7 +53,8 @@ export function ScreenHeader({
 
 const styles = StyleSheet.create({
   container: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: Layout.screenPadding,
@@ -65,7 +66,8 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.sm,
   },
   startRow: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     flex: 1,
     gap: Spacing.md,
@@ -85,14 +87,20 @@ const styles = StyleSheet.create({
   },
   textBlock: {
     flex: 1,
-    alignItems: 'flex-start',
+    direction: 'ltr',
+    alignItems: 'flex-end',
+  },
+  title: {
+    alignSelf: 'stretch',
   },
   subtitle: {
     ...Typography.subtitle,
+    alignSelf: 'stretch',
     marginTop: 1,
   },
   end: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     gap: Spacing.sm,
   },

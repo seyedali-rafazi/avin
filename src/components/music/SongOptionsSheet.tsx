@@ -246,12 +246,14 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 
 const styles = StyleSheet.create({
   infoBlock: {
+    direction: 'ltr',
     paddingHorizontal: Spacing.xl,
     paddingVertical: Spacing.md,
     gap: Spacing.md,
   },
   infoRow: {
-    flexDirection: 'row',
+    direction: 'ltr',
+    flexDirection: 'row-reverse',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     gap: Spacing.lg,
