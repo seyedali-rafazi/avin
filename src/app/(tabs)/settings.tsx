@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import { router } from 'expo-router';
 import {
   FolderX,
   FolderPlus,
+  Hand,
   HardDrive,
   Info,
   Moon,
@@ -25,6 +27,7 @@ import {
 import {
   AudioEffectsSheet,
   BottomSheet,
+  HandGestureGuideSheet,
   PrimaryButton,
   RangeSlider,
   ScreenContainer,
@@ -36,6 +39,7 @@ import {
 import { APP_INFO, PLAYBACK_SPEEDS } from '@/constants/audio';
 import { cacheService } from '@/services/storage/cacheService';
 import {
+  useHandGestureStore,
   useLibraryStore,
   usePlayerStore,
   useSettingsStore,
@@ -81,6 +85,7 @@ export default function SettingsScreen() {
 
   const sleepMode = useSleepTimerStore((s) => s.mode);
   const sleepRemaining = useSleepTimerStore((s) => s.remainingSeconds);
+  const gestureEnabled = useHandGestureStore((s) => s.enabled);
 
   const isScanning = useLibraryStore((s) => s.isScanning);
   const scanProgress = useLibraryStore((s) => s.scanProgress);
@@ -96,6 +101,7 @@ export default function SettingsScreen() {
   const [blacklistSheetVisible, setBlacklistSheetVisible] = useState(false);
   const [eqSheetVisible, setEqSheetVisible] = useState(false);
   const [sleepSheetVisible, setSleepSheetVisible] = useState(false);
+  const [gestureSheetVisible, setGestureSheetVisible] = useState(false);
   const [customFolder, setCustomFolder] = useState('');
   const [cacheBytes, setCacheBytes] = useState(0);
 
@@ -237,8 +243,19 @@ export default function SettingsScreen() {
             valueText={sleepStatusText}
             showChevron
             onPress={() => setSleepSheetVisible(true)}
-            isLast
+            isLast={Platform.OS !== 'android'}
           />
+          {Platform.OS === 'android' ? (
+            <SettingsRow
+              title="کنترل حرکتی با دست"
+              subtitle="تغییر آهنگ، صدا و توقف پخش بدون لمس صفحه"
+              icon={<Hand size={18} color={Colors.accentSecondary} />}
+              valueText={gestureEnabled ? 'فعال' : 'خاموش'}
+              showChevron
+              onPress={() => setGestureSheetVisible(true)}
+              isLast
+            />
+          ) : null}
         </SettingsSection>
 
         {/* Scan Filters Section */}
@@ -466,6 +483,11 @@ export default function SettingsScreen() {
       <SleepTimerSheet
         visible={sleepSheetVisible}
         onClose={() => setSleepSheetVisible(false)}
+      />
+
+      <HandGestureGuideSheet
+        visible={gestureSheetVisible}
+        onClose={() => setGestureSheetVisible(false)}
       />
     </ScreenContainer>
   );

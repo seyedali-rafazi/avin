@@ -31,3 +31,7 @@ export { WaveformVisualizer } from './player/WaveformVisualizer';
 export { LyricsView } from './player/LyricsView';
 export { AudioEffectsSheet } from './player/AudioEffectsSheet';
 export { SleepTimerSheet } from './player/SleepTimerSheet';
+export {
+  HandGestureFeedback,
+  HandGestureGuideSheet,
+} from './player/HandGestureOverlay';

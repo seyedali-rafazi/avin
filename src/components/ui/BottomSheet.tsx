@@ -61,7 +61,7 @@ export function BottomSheet({
           <View style={styles.handle} />
           {title ? (
             <View style={styles.header}>
-              <Text style={Typography.sectionTitle} numberOfLines={1}>
+              <Text style={[Typography.sectionTitle, styles.headerTitle]} numberOfLines={1}>
                 {title}
               </Text>
               {subtitle ? (
@@ -159,23 +159,31 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.md,
   },
   header: {
+    direction: 'rtl',
     paddingHorizontal: Spacing.xl,
     paddingBottom: Spacing.md,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: Colors.divider,
     alignItems: 'flex-start',
   },
+  headerTitle: {
+    alignSelf: 'stretch',
+  },
   subtitle: {
     ...Typography.subtitle,
+    alignSelf: 'stretch',
     marginTop: 2,
   },
   content: {
+    direction: 'rtl',
     paddingTop: Spacing.xs,
   },
   scrollContent: {
+    direction: 'rtl',
     paddingBottom: Spacing.sm,
   },
   optionRow: {
+    direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: Spacing.xl,

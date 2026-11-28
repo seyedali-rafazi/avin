@@ -1,0 +1,7 @@
+{
+  "name": "hand-gesture-control",
+  "version": "1.0.0",
+  "description": "Lightweight Android-only hand gesture recognition module using CameraX and MediaPipe Hand Landmarker",
+  "main": "index.ts",
+  "private": true
+}

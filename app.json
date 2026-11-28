@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "آوین",
-    "slug": "pulse-music-player",
+    "slug": "rfzzal",
     "scheme": "avin",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -25,10 +25,12 @@
         "foregroundImage": "./assets/android-icon-foreground.png"
       },
       "permissions": [
+        "android.permission.CAMERA",
         "android.permission.READ_MEDIA_AUDIO",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_CAMERA",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.WAKE_LOCK",
         "android.permission.MODIFY_AUDIO_SETTINGS",
@@ -73,7 +75,8 @@
             ],
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
-            "enablePngCrunchInReleaseBuilds": true
+            "enablePngCrunchInReleaseBuilds": true,
+            "extraProguardRules": "-keep class expo.modules.handgesturecontrol.** { *; }\n-keep class com.google.mediapipe.** { *; }\n-keep interface com.google.mediapipe.** { *; }\n-keep class * implements com.google.mediapipe.** { *; }\n-keep class com.google.ai.edge.** { *; }\n-keep class org.tensorflow.lite.** { *; }\n-keep class com.google.common.flogger.** { *; }\n-keepclassmembers class com.google.common.flogger.** { *; }\n-keep class * extends com.google.common.flogger.backend.Platform { *; }\n-keep class com.google.protobuf.** { *; }\n-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { *; }\n-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable\n-dontwarn com.google.mediapipe.**\n-dontwarn com.google.common.flogger.**\n-dontwarn com.google.protobuf.**\n-dontwarn com.google.ai.edge.**\n-dontwarn org.tensorflow.lite.**"
           }
         }
       ],
@@ -97,7 +100,7 @@
         }
       },
       "eas": {
-        "projectId": "b3c2f40a-06ff-48ec-8d69-fe1ee2830419"
+        "projectId": "d7dfc4cd-e25f-4f0c-850d-6db34da4d59d"
       }
     }
   }

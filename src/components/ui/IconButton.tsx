@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, type ViewStyle } from 'react-native';
 interface IconButtonProps {
   icon: React.ReactNode;
   onPress: () => void;
+  onLongPress?: () => void;
   accessibilityLabel: string;
   size?: number;
   style?: ViewStyle;
@@ -13,6 +14,7 @@ interface IconButtonProps {
 export function IconButton({
   icon,
   onPress,
+  onLongPress,
   accessibilityLabel,
   size = 40,
   style,
@@ -21,6 +23,7 @@ export function IconButton({
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       disabled={disabled}
       hitSlop={8}
       style={({ pressed }) => [

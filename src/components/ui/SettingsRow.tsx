@@ -83,10 +83,12 @@ export function SettingsRow({
 
 const styles = StyleSheet.create({
   section: {
+    direction: 'rtl',
     marginBottom: Spacing.xl,
     paddingHorizontal: Layout.screenPadding,
   },
   sectionHeader: {
+    alignSelf: 'stretch',
     fontFamily: Fonts.semiBold,
     fontSize: 12.5,
     lineHeight: 20,
@@ -97,6 +99,7 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   card: {
+    direction: 'rtl',
     backgroundColor: Colors.surface,
     borderRadius: Radii.xl,
     borderWidth: StyleSheet.hairlineWidth,
@@ -104,6 +107,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   row: {
+    direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -117,6 +121,7 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.divider,
   },
   start: {
+    direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
@@ -129,9 +134,11 @@ const styles = StyleSheet.create({
   },
   labelWrap: {
     flex: 1,
+    direction: 'rtl',
     alignItems: 'flex-start',
   },
   title: {
+    alignSelf: 'stretch',
     fontFamily: Fonts.medium,
     fontSize: 14,
     lineHeight: 22,
@@ -143,6 +150,7 @@ const styles = StyleSheet.create({
     color: Colors.danger,
   },
   subtitle: {
+    alignSelf: 'stretch',
     fontFamily: Fonts.regular,
     fontSize: 11.5,
     lineHeight: 18,
@@ -152,6 +160,7 @@ const styles = StyleSheet.create({
     writingDirection: 'rtl',
   },
   end: {
+    direction: 'rtl',
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.xs,

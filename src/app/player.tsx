@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dimensions,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +19,7 @@ import Animated, {
 import {
   ChevronDown,
   FileText,
+  Hand,
   Heart,
   ListMusic,
   Moon,
@@ -28,6 +30,8 @@ import {
   AlbumArtwork,
   AudioEffectsSheet,
   BottomSheet,
+  HandGestureFeedback,
+  HandGestureGuideSheet,
   IconButton,
   LyricsView,
   PlaybackControls,
@@ -38,7 +42,12 @@ import {
   WaveformVisualizer,
 } from '@/components';
 import { PLAYBACK_SPEEDS } from '@/constants/audio';
-import { useLibraryStore, usePlayerStore, useSleepTimerStore } from '@/stores';
+import {
+  useHandGestureStore,
+  useLibraryStore,
+  usePlayerStore,
+  useSleepTimerStore,
+} from '@/stores';
 import { Colors, Fonts, Layout, Radii, Spacing, Typography } from '@/theme';
 import {
   formatDuration,
@@ -80,9 +89,17 @@ export default function NowPlayingScreen() {
   const sleepMode = useSleepTimerStore((s) => s.mode);
   const sleepRemaining = useSleepTimerStore((s) => s.remainingSeconds);
 
+  const gestureEnabled = useHandGestureStore((s) => s.enabled);
+  const gestureStatus = useHandGestureStore((s) => s.status);
+  const handDetected = useHandGestureStore((s) => s.handDetected);
+  const gestureError = useHandGestureStore((s) => s.error);
+  const toggleHandGesture = useHandGestureStore((s) => s.toggle);
+  const clearGestureError = useHandGestureStore((s) => s.clearError);
+
   const [speedSheetVisible, setSpeedSheetVisible] = useState(false);
   const [audioSheetVisible, setAudioSheetVisible] = useState(false);
   const [sleepSheetVisible, setSleepSheetVisible] = useState(false);
+  const [gestureSheetVisible, setGestureSheetVisible] = useState(false);
   const [optionsVisible, setOptionsVisible] = useState(false);
   const [showLyrics, setShowLyrics] = useState(false);
 
@@ -219,18 +236,50 @@ export default function NowPlayingScreen() {
               <Text style={styles.nowPlayingBadge}>
                 {showLyrics ? 'متن آهنگ' : 'در حال پخش'}
               </Text>
-              {sleepMode !== 'off' ? (
-                <Pressable
-                  onPress={() => setSleepSheetVisible(true)}
-                  style={styles.sleepBadge}
-                >
-                  <Moon size={11} color={Colors.accentSecondary} />
-                  <Text style={styles.sleepBadgeText}>
-                    {sleepMode === 'duration'
-                      ? formatDuration(sleepRemaining)
-                      : 'پایان آهنگ'}
-                  </Text>
-                </Pressable>
+              {sleepMode !== 'off' ||
+              (Platform.OS === 'android' &&
+                (gestureEnabled || gestureStatus === 'starting')) ? (
+                <View style={styles.badgesRow}>
+                  {sleepMode !== 'off' ? (
+                    <Pressable
+                      onPress={() => setSleepSheetVisible(true)}
+                      style={styles.sleepBadge}
+                    >
+                      <Moon size={11} color={Colors.accentSecondary} />
+                      <Text style={styles.sleepBadgeText}>
+                        {sleepMode === 'duration'
+                          ? formatDuration(sleepRemaining)
+                          : 'پایان آهنگ'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {Platform.OS === 'android' &&
+                  (gestureEnabled || gestureStatus === 'starting') ? (
+                    <Pressable
+                      onPress={() => setGestureSheetVisible(true)}
+                      style={[
+                        styles.gestureBadge,
+                        handDetected && styles.gestureBadgeDetected,
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="راهنمای کنترل حرکتی با دست"
+                    >
+                      <View
+                        style={[
+                          styles.gestureDot,
+                          handDetected && styles.gestureDotDetected,
+                        ]}
+                      />
+                      <Text style={styles.sleepBadgeText}>
+                        {gestureStatus === 'starting'
+                          ? 'راه‌اندازی...'
+                          : handDetected
+                            ? 'دست شناسایی شد'
+                            : 'کنترل دستی'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : null}
             </View>
           </GestureDetector>
@@ -250,8 +299,17 @@ export default function NowPlayingScreen() {
           </Pressable>
         ) : null}
 
+        {gestureError ? (
+          <Pressable onPress={clearGestureError} style={styles.errorBanner}>
+            <Text style={styles.errorText} numberOfLines={3}>
+              {gestureError}
+            </Text>
+          </Pressable>
+        ) : null}
+
         {/* Artwork Stage OR Synced Lyrics View */}
         <View style={styles.artworkStage}>
+          <HandGestureFeedback />
           {showLyrics ? (
             <LyricsView
               song={currentSong}
@@ -336,6 +394,32 @@ export default function NowPlayingScreen() {
             </Pressable>
 
             <View style={styles.secondaryEnd}>
+              {Platform.OS === 'android' ? (
+                <IconButton
+                  icon={
+                    <Hand
+                      size={20}
+                      color={
+                        gestureEnabled || gestureStatus === 'starting'
+                          ? Colors.accentSecondary
+                          : Colors.textPrimary
+                      }
+                    />
+                  }
+                  onPress={() => void toggleHandGesture()}
+                  onLongPress={() => setGestureSheetVisible(true)}
+                  style={
+                    gestureEnabled || gestureStatus === 'starting'
+                      ? styles.gestureButtonActive
+                      : undefined
+                  }
+                  accessibilityLabel={
+                    gestureEnabled
+                      ? 'غیرفعال کردن کنترل حرکتی با دست'
+                      : 'فعال کردن کنترل حرکتی با دست'
+                  }
+                />
+              ) : null}
               <IconButton
                 icon={
                   <FileText
@@ -400,6 +484,12 @@ export default function NowPlayingScreen() {
         onClose={() => setSleepSheetVisible(false)}
       />
 
+      {/* Android Hand Gesture Control Guide & Status Sheet */}
+      <HandGestureGuideSheet
+        visible={gestureSheetVisible}
+        onClose={() => setGestureSheetVisible(false)}
+      />
+
       <SongOptionsSheet
         song={currentSong}
         visible={optionsVisible}
@@ -442,6 +532,41 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: Radii.full,
+  },
+  badgesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  gestureBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.surfaceHighlight,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.accent,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: Radii.full,
+  },
+  gestureBadgeDetected: {
+    borderColor: Colors.success,
+  },
+  gestureDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Colors.accentSecondary,
+  },
+  gestureDotDetected: {
+    backgroundColor: Colors.success,
+  },
+  gestureButtonActive: {
+    backgroundColor: Colors.accentMuted,
+    borderWidth: 1,
+    borderColor: Colors.accent,
   },
   sleepBadgeText: {
     fontFamily: Fonts.semiBold,

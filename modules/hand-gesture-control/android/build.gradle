@@ -1,0 +1,66 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.handgesturecontrol'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.handgesturecontrol"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles "consumer-rules.pro"
+  }
+
+  androidResources {
+    noCompress += ["task", "tflite"]
+  }
+}
+
+repositories {
+  google()
+  mavenCentral()
+}
+
+def handLandmarkerModelUrl = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+def handLandmarkerAssetFile = file("src/main/assets/hand_landmarker.task")
+
+tasks.register("downloadHandLandmarkerModel") {
+  outputs.file(handLandmarkerAssetFile)
+  onlyIf { !handLandmarkerAssetFile.exists() || handLandmarkerAssetFile.length() < 1024 * 1024 }
+  doLast {
+    handLandmarkerAssetFile.parentFile.mkdirs()
+    def tmpFile = new File(handLandmarkerAssetFile.parentFile, "hand_landmarker.task.tmp")
+    logger.lifecycle("[hand-gesture-control] Downloading MediaPipe hand_landmarker.task...")
+    def conn = java.net.URI.create(handLandmarkerModelUrl).toURL().openConnection()
+    conn.connectTimeout = 15000
+    conn.readTimeout = 30000
+    conn.getInputStream().withCloseable { input ->
+      tmpFile.withOutputStream { output ->
+        output << input
+      }
+    }
+    if (!tmpFile.renameTo(handLandmarkerAssetFile)) {
+      handLandmarkerAssetFile.bytes = tmpFile.bytes
+      tmpFile.delete()
+    }
+    logger.lifecycle("[hand-gesture-control] Ready: hand_landmarker.task (${handLandmarkerAssetFile.length()} bytes)")
+  }
+}
+
+tasks.named("preBuild").configure {
+  dependsOn("downloadHandLandmarkerModel")
+}
+
+dependencies {
+  def cameraXVersion = "1.4.2"
+  implementation "androidx.core:core-ktx:1.15.0"
+  implementation "androidx.camera:camera-core:$cameraXVersion"
+  implementation "androidx.camera:camera-camera2:$cameraXVersion"
+  implementation "androidx.camera:camera-lifecycle:$cameraXVersion"
+  implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.8.7"
+  implementation "androidx.lifecycle:lifecycle-service:2.8.7"
+  implementation "com.google.mediapipe:tasks-vision:0.10.26"
+}
