@@ -3,14 +3,14 @@
     "name": "آوین",
     "slug": "rfzzal",
     "scheme": "avin",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#050505",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.pulsemusic.player",
+      "bundleIdentifier": "ir.rafazi.avin",
       "infoPlist": {
         "UIBackgroundModes": [
           "audio"
@@ -19,7 +19,7 @@
       }
     },
     "android": {
-      "package": "com.pulsemusic.player",
+      "package": "ir.rafazi.avin",
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png"

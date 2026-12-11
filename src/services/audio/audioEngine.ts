@@ -1,9 +1,10 @@
 import {
-  createAudioPlayer,
+  createAudioPlaylist,
   setAudioModeAsync,
   type AudioMetadata,
-  type AudioPlayer,
-  type AudioStatus,
+  type AudioPlaylist,
+  type AudioPlaylistLoopMode,
+  type AudioPlaylistStatus,
 } from 'expo-audio';
 import { File, FileMode } from 'expo-file-system';
 import { AppState, Platform } from 'react-native';
@@ -154,7 +155,11 @@ function buildLockScreenMetadata(song: Song, includeArtwork: boolean): AudioMeta
  *   are instantaneous and deterministic.
  */
 class AudioEngine {
-  private player: AudioPlayer | null = null;
+  // The whole queue lives in a NATIVE ExoPlayer playlist. This is what makes headset / car /
+  // lock-screen "next" and "previous" buttons work even when the phone screen is off, because
+  // they are handled natively by the MediaSession without needing the JS thread.
+  private player: AudioPlaylist | null = null;
+  private trackSub: { remove: () => void } | null = null;
   private lockScreenActive = false;
   private isModeConfigured = false;
   private modeConfigPromise: Promise<void> | null = null;
@@ -175,6 +180,7 @@ class AudioEngine {
   private isCrossfadingOut = false;
   private isCrossfadingIn = false;
 
+  private pendingLockScreenRestore = false;
   private finishGuard = false;
   private wasPlaying = false;
   private userPaused = false;
@@ -245,12 +251,46 @@ class AudioEngine {
     }
   }
 
-  private ensurePlayer(): AudioPlayer {
-    if (this.player) return this.player;
+  private loopModeFor(mode: RepeatMode): AudioPlaylistLoopMode {
+    if (mode === 'one') return 'single';
+    if (mode === 'all') return 'all';
+    return 'none';
+  }
 
-    const player = createAudioPlayer(null, {
+  private teardownPlayer(): void {
+    this.statusSub?.remove();
+    this.statusSub = null;
+    this.trackSub?.remove();
+    this.trackSub = null;
+    const old = this.player;
+    this.player = null;
+    if (!old) return;
+    try {
+      old.pause();
+    } catch {
+      // Ignore
+    }
+    try {
+      old.clearLockScreenControls();
+    } catch {
+      // Ignore
+    }
+    try {
+      old.destroy();
+    } catch {
+      // Ignore
+    }
+    this.lockScreenActive = false;
+  }
+
+  /** Builds a fresh native playlist from the JS queue and positions it at `startIndex`. */
+  private buildPlayer(startIndex: number): AudioPlaylist {
+    this.teardownPlayer();
+
+    const player = createAudioPlaylist({
+      sources: this.queueSongs.map((s) => ({ uri: s.fileUri, name: s.title })),
       updateInterval: 250,
-      keepAudioSessionActive: true,
+      loop: this.loopModeFor(this.repeatMode),
     });
 
     this.player = player;
@@ -258,8 +298,10 @@ class AudioEngine {
 
     try {
       player.volume = this.getEffectiveVolume();
-      player.loop = this.repeatMode === 'one';
-      player.setPlaybackRate(this.playbackRate);
+      player.playbackRate = this.playbackRate;
+      if (startIndex > 0) {
+        player.skipTo(startIndex);
+      }
     } catch {
       // Ignore initial property errors
     }
@@ -268,14 +310,37 @@ class AudioEngine {
     return player;
   }
 
-  private attachListeners(player: AudioPlayer): void {
-    this.statusSub?.remove();
-    this.statusSub = player.addListener('playbackStatusUpdate', (status: AudioStatus) => {
-      if (this.player !== player) return;
+  private handleNativeTrackChange(player: AudioPlaylist, newIndex: number): void {
+    if (this.player !== player) return;
+    if (newIndex < 0 || newIndex >= this.queueSongs.length) return;
+    if (newIndex === this.currentIndex) return;
 
-      if (status.error) {
-        this.callbacks?.onError(status.error);
-      }
+    // Track changed natively: headset/car/lock-screen next/previous or natural auto-advance.
+    const fromCrossfade = this.isCrossfadingOut;
+    this.currentIndex = newIndex;
+    this.activeSong = this.queueSongs[newIndex] ?? null;
+    this.lastPosition = 0;
+    this.finishGuard = false;
+    this.isCrossfadingOut = false;
+    this.isCrossfadingIn = fromCrossfade && this.crossfadeSeconds > 0;
+    this.applyVolume(this.isCrossfadingIn ? 0.15 : 1.0);
+
+    if (this.activeSong) {
+      this.syncLockScreenMetadata(player, this.activeSong, false);
+    }
+    this.callbacks?.onTrackChanged?.(newIndex);
+  }
+
+  private attachListeners(player: AudioPlaylist): void {
+    this.statusSub?.remove();
+    this.trackSub?.remove();
+
+    this.trackSub = player.addListener('trackChanged', (data) => {
+      this.handleNativeTrackChange(player, data.currentIndex);
+    });
+
+    this.statusSub = player.addListener('playlistStatusUpdate', (status: AudioPlaylistStatus) => {
+      if (this.player !== player) return;
 
       const position = Number.isFinite(status.currentTime) ? status.currentTime : 0;
       const duration = Number.isFinite(status.duration) ? status.duration : 0;
@@ -283,14 +348,19 @@ class AudioEngine {
         this.lastPosition = position;
       }
 
-      // Detect unexpected OS-triggered pause (headphone unplugged, BT disconnected, phone call)
-      if (
+
+      // Playlist reached its end (repeat off): behave like a finished track.
+      const reachedEnd =
         this.wasPlaying &&
         !status.playing &&
-        !this.userPaused &&
-        !status.didJustFinish &&
-        status.isLoaded
-      ) {
+        status.isLoaded &&
+        duration > 0 &&
+        position >= duration - 0.6 &&
+        this.repeatMode === 'off' &&
+        this.currentIndex >= this.queueSongs.length - 1;
+
+      // Detect unexpected OS-triggered pause (headphone unplugged, BT disconnected, phone call)
+      if (this.wasPlaying && !status.playing && !this.userPaused && status.isLoaded && !reachedEnd) {
         this.callbacks?.onExternalPause?.();
       }
       this.wasPlaying = status.playing;
@@ -303,25 +373,22 @@ class AudioEngine {
         isBuffering: status.isBuffering,
         position,
         duration,
-        didJustFinish: status.didJustFinish,
-        error: status.error ?? null,
+        didJustFinish: reachedEnd,
+        error: null,
       });
 
-      if (status.didJustFinish && this.repeatMode !== 'one' && !this.finishGuard) {
+      if (reachedEnd && !this.finishGuard) {
         this.finishGuard = true;
         this.isCrossfadingOut = false;
-        this.isCrossfadingIn = this.crossfadeSeconds > 0;
-        if (!this.isCrossfadingIn) {
-          this.applyVolume(1.0);
-        }
+        this.applyVolume(1.0);
         this.callbacks?.onTrackFinished();
-      } else if (!status.didJustFinish) {
+      } else if (!reachedEnd && status.playing) {
         this.finishGuard = false;
       }
     });
   }
 
-  private syncLockScreenMetadata(player: AudioPlayer, song: Song, activateIfNeeded: boolean): void {
+  private syncLockScreenMetadata(player: AudioPlaylist, song: Song, activateIfNeeded: boolean): void {
     if (Platform.OS === 'web') return;
 
     const canIncludeArtworkSync =
@@ -334,10 +401,10 @@ class AudioEngine {
       if (!this.lockScreenActive) {
         if (!activateIfNeeded) return;
         player.setActiveForLockScreen(true, metadata, {
-          showSeekBackward: true,
-          showSeekForward: true,
-          showNextTrack: false,
-          showPreviousTrack: false,
+          showSeekBackward: false,
+          showSeekForward: false,
+          showNextTrack: true,
+          showPreviousTrack: true,
         });
         this.lockScreenActive = true;
       } else {
@@ -373,7 +440,7 @@ class AudioEngine {
     }
   }
 
-  private ensureLockScreenActive(player: AudioPlayer, song: Song): void {
+  private ensureLockScreenActive(player: AudioPlaylist, song: Song): void {
     this.syncLockScreenMetadata(player, song, true);
   }
 
@@ -427,7 +494,8 @@ class AudioEngine {
     song: Song,
     autoPlay: boolean,
     startPosition = 0,
-    keepFadeIn = false
+    keepFadeIn = false,
+    forceRebuild = false
   ): Promise<void> {
     if (!song.fileUri || typeof song.fileUri !== 'string') {
       this.callbacks?.onError(`فایل صوتی «${song.title}» معتبر نیست.`);
@@ -450,29 +518,43 @@ class AudioEngine {
     }
 
     try {
-      const player = this.ensurePlayer();
-      if (token !== this.loadToken) return;
+      const needsRebuild =
+        forceRebuild ||
+        !this.player ||
+        this.player.trackCount !== this.queueSongs.length;
 
-      // If caller asked to load paused while something is playing, pause first because
-      // native AudioPlayer.replace() auto-resumes when `wasPlaying` is true.
-      if (!autoPlay) {
-        try {
-          player.pause();
-        } catch {
-          // Ignore pause error
+      let player: AudioPlaylist;
+      if (needsRebuild) {
+        const hadLockScreen = this.lockScreenActive;
+        player = this.buildPlayer(this.currentIndex);
+        this.pendingLockScreenRestore = hadLockScreen;
+      } else {
+        player = this.player!;
+        if (!autoPlay) {
+          try {
+            player.pause();
+          } catch {
+            // Ignore pause error
+          }
+        }
+        if (player.currentIndex !== this.currentIndex) {
+          player.skipTo(this.currentIndex);
+        } else {
+          await player.seekTo(0);
         }
       }
+      if (token !== this.loadToken) return;
 
-      player.replace({ uri: song.fileUri, name: song.title });
-      player.loop = this.repeatMode === 'one';
-      player.setPlaybackRate(this.playbackRate);
+      player.loop = this.loopModeFor(this.repeatMode);
+      player.playbackRate = this.playbackRate;
       this.applyVolume(this.isCrossfadingIn ? 0.15 : 1.0);
 
-      if (autoPlay) {
+      if (autoPlay || this.pendingLockScreenRestore) {
         this.ensureLockScreenActive(player, song);
       } else {
         this.updateMetadata(song);
       }
+      this.pendingLockScreenRestore = false;
 
       if (startPosition > 0) {
         try {
@@ -513,7 +595,7 @@ class AudioEngine {
     this.queueSongs = [...songs];
     this.currentIndex = clampedIndex;
 
-    await this.playSongInternal(song, autoPlay, startPosition, false);
+    await this.playSongInternal(song, autoPlay, startPosition, false, true);
   }
 
   async skipToIndex(index: number, autoPlay = true, useCrossfade = false): Promise<void> {
@@ -532,20 +614,40 @@ class AudioEngine {
       this.queueSongs = [song];
       this.currentIndex = 0;
     }
-    await this.playSongInternal(song, autoPlay, startPosition, false);
+    await this.playSongInternal(song, autoPlay, startPosition, false, existingIdx < 0);
   }
 
   // ---------------------------------------------------------------------------
   // Live queue mutations (JS-managed; zero native queue mutations)
   // ---------------------------------------------------------------------------
 
+  private nativeInSync(): boolean {
+    return !!this.player && this.player.trackCount === this.queueSongs.length;
+  }
+
   addSongToQueue(song: Song): void {
+    const inSync = this.nativeInSync();
     this.queueSongs.push(song);
+    if (inSync) {
+      try {
+        this.player!.add({ uri: song.fileUri, name: song.title });
+      } catch {
+        // Native list will be rebuilt on next play
+      }
+    }
   }
 
   insertSongInQueue(song: Song, index: number): void {
+    const inSync = this.nativeInSync();
     const clamped = Math.max(0, Math.min(index, this.queueSongs.length));
     this.queueSongs.splice(clamped, 0, song);
+    if (inSync) {
+      try {
+        this.player!.insert({ uri: song.fileUri, name: song.title }, clamped);
+      } catch {
+        // Native list will be rebuilt on next play
+      }
+    }
     if (clamped <= this.currentIndex) {
       this.currentIndex += 1;
     }
@@ -553,7 +655,15 @@ class AudioEngine {
 
   removeSongFromQueue(index: number): void {
     if (index < 0 || index >= this.queueSongs.length) return;
+    const inSync = this.nativeInSync();
     this.queueSongs.splice(index, 1);
+    if (inSync) {
+      try {
+        this.player!.remove(index);
+      } catch {
+        // Native list will be rebuilt on next play
+      }
+    }
     if (index < this.currentIndex) {
       this.currentIndex -= 1;
     }
@@ -566,6 +676,12 @@ class AudioEngine {
       newCurrentIndex >= 0 && newCurrentIndex < this.queueSongs.length
         ? this.queueSongs[newCurrentIndex]!
         : null;
+
+    // Order changed: rebuild the native playlist, keeping position and play state.
+    if (this.player && this.activeSong) {
+      const resumePlaying = !this.userPaused;
+      void this.playSongInternal(this.activeSong, resumePlaying, this.lastPosition, false, true);
+    }
   }
 
   async preloadNextTrack(_song: Song | null): Promise<void> {
@@ -586,7 +702,7 @@ class AudioEngine {
           ? this.queueSongs[this.currentIndex]!
           : null);
       if (target) {
-        void this.playSongInternal(target, true, this.lastPosition, false);
+        void this.playSongInternal(target, true, this.lastPosition, false, true);
       }
       return;
     }
@@ -651,7 +767,7 @@ class AudioEngine {
     this.playbackRate = Math.min(2.0, Math.max(0.5, rate));
     if (this.player) {
       try {
-        this.player.setPlaybackRate(this.playbackRate);
+        this.player.playbackRate = this.playbackRate;
       } catch {
         // Ignore rate error if unloaded
       }
@@ -677,7 +793,7 @@ class AudioEngine {
     this.repeatMode = mode;
     if (this.player) {
       try {
-        this.player.loop = mode === 'one';
+        this.player.loop = this.loopModeFor(mode);
       } catch {
         // Ignore loop update error
       }
@@ -711,19 +827,8 @@ class AudioEngine {
     this.artworkCheckToken += 1;
     this.isCrossfadingOut = false;
     this.isCrossfadingIn = false;
-    this.statusSub?.remove();
-    this.statusSub = null;
-    if (this.player) {
-      try {
-        this.player.pause();
-        this.player.clearLockScreenControls();
-        this.player.remove();
-      } catch {
-        // Ignore cleanup errors
-      }
-      this.player = null;
-    }
-    this.lockScreenActive = false;
+    this.teardownPlayer();
+
     this.queueSongs = [];
     this.currentIndex = -1;
     this.activeSong = null;
@@ -732,3 +837,6 @@ class AudioEngine {
 }
 
 export const audioEngine = new AudioEngine();
+
+
+
