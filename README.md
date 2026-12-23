@@ -16,7 +16,17 @@
   <img src="https://img.shields.io/badge/Offline-100%25%20On--Device-913DFF?style=flat-square" alt="Offline First" />
 </p>
 
+<p align="center">
+  <a href="https://myket.ir/app/ir.rafazi.avin">
+    <img src="https://img.shields.io/badge/Download%20on-Myket-00A859?style=for-the-badge&logo=android&logoColor=white" alt="Download Avin on Myket" />
+  </a>
+</p>
+
 ---
+
+## Download
+
+- **Android (Myket)**: [Download Avin from Myket](https://myket.ir/app/ir.rafazi.avin)
 
 ## Overview
 
